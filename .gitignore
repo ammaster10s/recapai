@@ -1,0 +1,17 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+
+# Personal local telemetry snapshot (never commit personal usage logs)
+public/local-recap.json
+
+# Local AI agent & design review state / screenshots
+.impeccable/
+.gemini/
+.agents/
+
+# Unrelated sibling workspace folder
+/jaist-degree-planner/

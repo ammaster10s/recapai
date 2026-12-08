@@ -1,0 +1,73 @@
+:root {
+  --font-sans: 'Geist Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+  --font-card: 'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+
+  /* Editorial Architectural Studio Shell (warm matte paper + zinc-950 ink, zero pastel AI wash) */
+  --color-page-bg: #f4f3ef;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #eceae3;
+  --color-surface-hover: #e5e2d9;
+  --color-ink-primary: #18181b;
+  --color-ink-secondary: #4a4a52;
+  --color-ink-muted: #6e6e77;
+  --color-border-soft: #dedcd3;
+  --color-border-strong: #c8c5ba;
+
+  --color-cta-bg: #18181b;
+  --color-cta-hover: #2c2c31;
+  --color-on-accent: #ffffff;
+
+  --color-demo-bg: #f7eed7;
+  --color-demo-ink: #6e4406;
+  --color-demo-border: #e3c888;
+
+  --color-live-bg: #e3efe8;
+  --color-live-ink: #124d35;
+  --color-live-border: #b6d6c4;
+
+  --color-danger-bg: #fae6e4;
+  --color-danger-ink: #8f261e;
+  --color-danger-border: #eabbb6;
+
+  /* Active Portrait Card Theme (overridden dynamically per provider) */
+  --theme-sky-top: #0e64ce;
+  --theme-sky-mid: #43a2fa;
+  --theme-sky-glow: #8ad2ff;
+  --theme-ice-bottom: #e3f3ff;
+  --theme-swirl-tint: rgba(255, 255, 255, 0.13);
+  --theme-accent: #1458b8;
+  --theme-accent-deep: #0d3f8a;
+  --theme-accent-soft: #dcebfa;
+  --theme-tile-lip: rgba(15, 45, 92, 0.08);
+  --theme-tile-border: rgba(15, 45, 92, 0.09);
+  --theme-headline-ink: #1c2736;
+  --theme-body-ink: #3e5066;
+  --theme-muted-ink: #5a6d82;
+  --theme-card-header-ink: #ffffff;
+  --theme-year-shadow: #0d5ab8;
+
+  /* Radii & Spacing */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-card: 24px;
+  --radius-pill: 9999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Grounded Studio Elevation */
+  --shadow-card-stage: 0 24px 48px -12px rgba(20, 24, 36, 0.22), 0 4px 12px rgba(20, 24, 36, 0.08);
+  --shadow-tile-soft: 0 2px 6px rgba(15, 23, 42, 0.05);
+  --shadow-control: 0 1px 2px rgba(24, 24, 27, 0.06);
+  --shadow-modal: 0 28px 60px -12px rgba(24, 24, 27, 0.28);
+  --shadow-focus-ring: 0 0 0 2px var(--color-page-bg), 0 0 0 4px var(--color-ink-primary);
+}
