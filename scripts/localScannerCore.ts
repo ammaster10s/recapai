@@ -222,18 +222,48 @@ function loadT3UsageScanCache(homeDir: string): T3UsageScanCache | null {
   return null;
 }
 
-function getLocalZstCachePath(): string {
+function getLocalCacheFilePath(fileName: string): string {
   const cacheDir = path.resolve(process.cwd(), 'node_modules', '.cache');
   try {
     fs.mkdirSync(cacheDir, { recursive: true });
-    return path.join(cacheDir, 'recapai-zst-cache-v7.json');
+    return path.join(cacheDir, fileName);
   } catch {
-    return path.join(os.tmpdir(), 'recapai-zst-cache-v7.json');
+    return path.join(os.tmpdir(), fileName);
+  }
+}
+
+function loadCachedCloudSync(): CodexCloudSyncData | null {
+  const p = getLocalCacheFilePath('recapai-cloud-cache-v1.json');
+  if (!fs.existsSync(p)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as Partial<CodexCloudSyncData>;
+    if (
+      parsed &&
+      typeof parsed.lifetimeTokens === 'number' &&
+      Array.isArray(parsed.dailyUsageBuckets)
+    ) {
+      return parsed as CodexCloudSyncData;
+    }
+  } catch {
+    // ignore malformed cache
+  }
+  return null;
+}
+
+function saveCachedCloudSync(data: CodexCloudSyncData): void {
+  try {
+    fs.writeFileSync(
+      getLocalCacheFilePath('recapai-cloud-cache-v1.json'),
+      JSON.stringify(data),
+      'utf8'
+    );
+  } catch {
+    // non-fatal
   }
 }
 
 function loadZstCache(): ZstCacheMap {
-  const p = getLocalZstCachePath();
+  const p = getLocalCacheFilePath('recapai-zst-cache-v7.json');
   if (!fs.existsSync(p)) return {};
   try {
     return JSON.parse(fs.readFileSync(p, 'utf8')) as ZstCacheMap;
@@ -244,7 +274,7 @@ function loadZstCache(): ZstCacheMap {
 
 function saveZstCache(cache: ZstCacheMap): void {
   try {
-    fs.writeFileSync(getLocalZstCachePath(), JSON.stringify(cache), 'utf8');
+    fs.writeFileSync(getLocalCacheFilePath('recapai-zst-cache-v7.json'), JSON.stringify(cache), 'utf8');
   } catch {
     // non-fatal
   }
@@ -1725,7 +1755,6 @@ export async function scanLocalAiUsage(
   includeRecentFallback = true
 ): Promise<LocalScanResult> {
   const homeDir = os.homedir();
-  const cloudSyncPromise = fetchCodexCloudUsage(homeDir);
   const warnings: Partial<Record<ProviderId, string>> = {};
   const allEvents: ParsedEventRecord[] = [];
   const allSources = new Set<string>();
@@ -1773,7 +1802,23 @@ export async function scanLocalAiUsage(
     warnings.cursor = 'Failed to scan Cursor & Copilot directories safely';
   }
 
-  const codexCloudSync = await cloudSyncPromise;
+  // Query Codex Cloud usage AFTER synchronous disk scans so the event loop is unblocked for stdio RPC
+  const cachedCloud = loadCachedCloudSync();
+  let codexCloudSync: CodexCloudSyncData | null = null;
+  if (cachedCloud) {
+    const ageMs = Date.now() - Date.parse(cachedCloud.syncedAt);
+    if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < 5 * 60_000) {
+      codexCloudSync = cachedCloud;
+    }
+  }
+  if (!codexCloudSync) {
+    codexCloudSync = await fetchCodexCloudUsage(homeDir, 8000);
+    if (codexCloudSync) {
+      saveCachedCloudSync(codexCloudSync);
+    } else if (cachedCloud) {
+      codexCloudSync = cachedCloud;
+    }
+  }
   if (codexCloudSync) {
     allSources.add('Codex Cloud');
   }
