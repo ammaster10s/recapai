@@ -18,7 +18,7 @@ import {
 } from '../src/parsers/mergeRecap.ts';
 import { scanLocalAiUsage } from './localScannerCore.ts';
 
-function runParserTests() {
+async function runParserTests() {
   // 1. Streak computation test
   const streak = computeLongestStreak([
     '2026-01-01',
@@ -286,8 +286,61 @@ function runParserTests() {
   // 90d excludes archived_sessions and ignores cloudOverrides
   assert.equal(merged90d.providers.openai.tokens, 2_000_000_000);
 
+  // 7b. Automatic codexCloudSync daily-bucket & exact lifetime reconciliation test
+  const cloudSyncTestPayload = {
+    syncedAt: '2026-12-08T12:00:00.000Z',
+    lifetimeTokens: 50_000_000_000,
+    peakDailyTokens: 3_500_000_000,
+    longestRunningTurnSec: 54_000,
+    longestStreakDays: 60,
+    currentStreakDays: 0,
+    dailyUsageBuckets: [
+      // Synthetic UTC day where local is 500M and cloud is 200M (tests negative day offset)
+      { startDate: '2026-06-01', tokens: 200_000_000 },
+      // Synthetic UTC days inside 90d window with extra remote/cloud usage
+      { startDate: '2026-10-15', tokens: 20_000_000_000 },
+      { startDate: '2026-11-20', tokens: 30_000_000_000 },
+    ],
+  };
+  const cloudSynced2026 = buildRecapDataset(syntheticYearEvents, {
+    year: 2026,
+    timeScope: '2026',
+    dataMode: 'local',
+    codexCloudSync: cloudSyncTestPayload,
+  });
+  assert.equal(cloudSynced2026.cloudSynced, true);
+  assert.equal(
+    cloudSynced2026.providers.openai.tokens,
+    50_000_000_000,
+    '2026 codexCloudSync must reconcile exactly to lifetimeTokens even with negative UTC-day offsets'
+  );
+  assert.ok(
+    (cloudSynced2026.providers.openai.models['Codex Cloud & Remote'] ?? 0) > 0,
+    'Cloud delta must populate Codex Cloud & Remote model'
+  );
+  assert.equal(
+    Math.round(Object.values(cloudSynced2026.providers.openai.models).reduce((a, b) => a + b, 0)),
+    cloudSynced2026.providers.openai.tokens
+  );
+  assert.equal(
+    Math.round(Object.values(cloudSynced2026.allModels).reduce((a, b) => a + b, 0)),
+    cloudSynced2026.totalTokens
+  );
+
+  const cloudSynced90d = buildRecapDataset(syntheticYearEvents, {
+    year: 2026,
+    timeScope: '90d',
+    dataMode: 'local',
+    codexCloudSync: cloudSyncTestPayload,
+  });
+  assert.ok(cloudSynced90d.cloudSynced);
+  assert.ok(
+    cloudSynced90d.providers.openai.tokens > 40_000_000_000 &&
+      cloudSynced90d.providers.openai.tokens <= cloudSynced2026.providers.openai.tokens
+  );
+
   // 8. Local scanner privacy & accuracy check
-  const localScan = scanLocalAiUsage(2026, true);
+  const localScan = await scanLocalAiUsage(2026, true);
   assert.ok(Array.isArray(localScan.events));
   for (const ev of localScan.events.slice(0, 50)) {
     const keys = Object.keys(ev);
@@ -300,10 +353,26 @@ function runParserTests() {
     assert.ok(!/\buser-[A-Za-z0-9]{10,}/.test(hint), 'remoteHints must never expose user IDs');
   }
 
+  if (localScan.codexCloudSync) {
+    const allowedCloudKeys = new Set([
+      'syncedAt',
+      'lifetimeTokens',
+      'peakDailyTokens',
+      'longestRunningTurnSec',
+      'longestStreakDays',
+      'currentStreakDays',
+      'dailyUsageBuckets',
+    ]);
+    for (const k of Object.keys(localScan.codexCloudSync)) {
+      assert.ok(allowedCloudKeys.has(k), `Unexpected field in codexCloudSync: ${k}`);
+    }
+  }
+
   const local2026 = buildRecapDataset(localScan.events, {
     year: 2026,
     timeScope: '2026',
     dataMode: 'local',
+    codexCloudSync: null,
     longestTaskMinutesByProvider: localScan.longestTaskMinutesByProvider,
     remoteHints: localScan.remoteHints,
   });
@@ -311,17 +380,46 @@ function runParserTests() {
     year: 2026,
     timeScope: '90d',
     dataMode: 'local',
+    codexCloudSync: null,
     longestTaskMinutesByProvider: localScan.longestTaskMinutesByProvider,
     remoteHints: localScan.remoteHints,
   });
+  const localCloud2026 = localScan.codexCloudSync
+    ? buildRecapDataset(localScan.events, {
+        year: 2026,
+        timeScope: '2026',
+        dataMode: 'local',
+        codexCloudSync: localScan.codexCloudSync,
+        longestTaskMinutesByProvider: localScan.longestTaskMinutesByProvider,
+      })
+    : null;
+  const localCloud90d = localScan.codexCloudSync
+    ? buildRecapDataset(localScan.events, {
+        year: 2026,
+        timeScope: '90d',
+        dataMode: 'local',
+        codexCloudSync: localScan.codexCloudSync,
+        longestTaskMinutesByProvider: localScan.longestTaskMinutesByProvider,
+      })
+    : null;
   // Universal mathematical & telemetry consistency invariants (work on any machine, 0 or >10B tokens)
   assert.ok(local90d.totalTokens <= local2026.totalTokens, '90d tokens cannot exceed full-year tokens');
   assert.ok(local90d.totalSessions <= local2026.totalSessions, '90d sessions cannot exceed full-year sessions');
+  if (localCloud2026 && localCloud90d) {
+    assert.ok(
+      localCloud90d.totalTokens <= localCloud2026.totalTokens,
+      'Cloud-synced 90d tokens cannot exceed full-year tokens'
+    );
+  }
 
-  for (const [label, ds] of [
+  const invariantSets: Array<[string, ReturnType<typeof buildRecapDataset>]> = [
     ['local2026', local2026],
     ['local90d', local90d],
-  ] as const) {
+  ];
+  if (localCloud2026) invariantSets.push(['localCloud2026', localCloud2026]);
+  if (localCloud90d) invariantSets.push(['localCloud90d', localCloud90d]);
+
+  for (const [label, ds] of invariantSets) {
     assert.ok(ds.totalCachedTokens <= ds.totalTokens, `${label}: cachedTokens cannot exceed totalTokens`);
     const breakdownSum = ds.totalUncachedTokens + ds.totalCachedTokens + ds.totalOutputTokens;
     assert.ok(
@@ -394,4 +492,4 @@ function runParserTests() {
   );
 }
 
-runParserTests();
+void runParserTests();

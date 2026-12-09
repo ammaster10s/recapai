@@ -10,24 +10,29 @@ function localAiScannerPlugin(): Plugin {
       next();
       return;
     }
-    try {
-      const url = new URL(reqUrl, 'http://127.0.0.1');
-      const yearParam = Number(url.searchParams.get('year') ?? 2026);
-      const includeRecent = url.searchParams.get('includeRecent') !== '0';
-      const payload = scanLocalAiUsage(Number.isFinite(yearParam) ? yearParam : 2026, includeRecent);
-      res.statusCode = 200;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.end(JSON.stringify(payload));
-    } catch (error) {
-      res.statusCode = 500;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(
-        JSON.stringify({
-          error: error instanceof Error ? error.message : 'Local scan failed',
-        })
-      );
-    }
+    void (async () => {
+      try {
+        const url = new URL(reqUrl, 'http://127.0.0.1');
+        const yearParam = Number(url.searchParams.get('year') ?? 2026);
+        const includeRecent = url.searchParams.get('includeRecent') !== '0';
+        const payload = await scanLocalAiUsage(
+          Number.isFinite(yearParam) ? yearParam : 2026,
+          includeRecent
+        );
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify(payload));
+      } catch (error) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            error: error instanceof Error ? error.message : 'Local scan failed',
+          })
+        );
+      }
+    })();
   };
 
   return {

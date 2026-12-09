@@ -17,12 +17,15 @@ export interface OverviewSlideProps {
   dataset: RecapDataset;
   activeFocus: CardFocusId;
   timeScope: RecapTimeScope;
+  hasCloudSync: boolean;
+  includeCloudSync: boolean;
   headlineText: string;
   hideTokens: boolean;
   staticMotion: boolean;
   cardRef: RefObject<HTMLDivElement | null>;
   onSelectFocus: (focus: CardFocusId) => void;
   onChangeTimeScope: (scope: RecapTimeScope) => void;
+  onToggleCloudSync: (enabled: boolean) => void;
   onOpenDrawer: () => void;
   onNextSlide: () => void;
 }
@@ -52,12 +55,15 @@ export function OverviewSlide({
   dataset,
   activeFocus,
   timeScope,
+  hasCloudSync,
+  includeCloudSync,
   headlineText,
   hideTokens,
   staticMotion,
   cardRef,
   onSelectFocus,
   onChangeTimeScope,
+  onToggleCloudSync,
   onOpenDrawer,
   onNextSlide,
 }: Readonly<OverviewSlideProps>) {
@@ -105,7 +111,9 @@ export function OverviewSlide({
   const subtitle = dataset.isDemo
     ? APP_COPY.demoHint
     : isAll
-      ? `Aggregated locally across ${dataset.totalSessions.toLocaleString('en-US')} coding and research sessions.`
+      ? dataset.cloudSynced
+        ? `Aggregated across ${dataset.totalSessions.toLocaleString('en-US')} local sessions + synced Codex Cloud account telemetry.`
+        : `Aggregated locally across ${dataset.totalSessions.toLocaleString('en-US')} coding and research sessions.`
       : `${scopedProvider?.mascotName} (${activeTheme.mascotRole}) — ${scopedProvider?.quirkLabel}`;
 
   const sourceList = isAll
@@ -174,23 +182,46 @@ export function OverviewSlide({
         <div className="ledger-header">
           <div className="ledger-title-row">
             <h1 className="slide-heading">{heading}</h1>
-            <div className="scope-pill-group" role="group" aria-label="Time window">
-              <button
-                type="button"
-                aria-pressed={timeScope === '2026'}
-                className={`scope-pill-btn ${timeScope === '2026' ? 'is-active' : ''}`}
-                onClick={() => onChangeTimeScope('2026')}
-              >
-                2026 Full Year
-              </button>
-              <button
-                type="button"
-                aria-pressed={timeScope === '90d'}
-                className={`scope-pill-btn ${timeScope === '90d' ? 'is-active' : ''}`}
-                onClick={() => onChangeTimeScope('90d')}
-              >
-                Last 90 Days
-              </button>
+            <div className="ledger-scope-controls">
+              {!dataset.isDemo && hasCloudSync && (
+                <div className="scope-pill-group" role="group" aria-label="Telemetry source scope">
+                  <button
+                    type="button"
+                    aria-pressed={includeCloudSync}
+                    className={`scope-pill-btn ${includeCloudSync ? 'is-active' : ''}`}
+                    onClick={() => onToggleCloudSync(true)}
+                  >
+                    Cloud + Local
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!includeCloudSync}
+                    className={`scope-pill-btn ${!includeCloudSync ? 'is-active' : ''}`}
+                    onClick={() => onToggleCloudSync(false)}
+                  >
+                    Local Only
+                  </button>
+                </div>
+              )}
+
+              <div className="scope-pill-group" role="group" aria-label="Time window">
+                <button
+                  type="button"
+                  aria-pressed={timeScope === '2026'}
+                  className={`scope-pill-btn ${timeScope === '2026' ? 'is-active' : ''}`}
+                  onClick={() => onChangeTimeScope('2026')}
+                >
+                  2026 Full Year
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={timeScope === '90d'}
+                  className={`scope-pill-btn ${timeScope === '90d' ? 'is-active' : ''}`}
+                  onClick={() => onChangeTimeScope('90d')}
+                >
+                  Last 90 Days
+                </button>
+              </div>
             </div>
           </div>
           <p className="slide-subtitle">{subtitle}</p>

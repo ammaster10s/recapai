@@ -123,6 +123,16 @@ async function main() {
     await page.getByRole('button', { name: 'All AI', exact: true }).click();
     await page.waitForTimeout(140);
 
+    // Toggle Local Only <-> Cloud + Local if Codex Cloud Sync is active
+    const localOnlyBtn = page.getByRole('button', { name: 'Local Only', exact: true });
+    if (await localOnlyBtn.count()) {
+      await localOnlyBtn.click();
+      await page.waitForTimeout(140);
+      await page.screenshot({ path: path.join(outDir, 'desktop-local-only.png'), fullPage: true });
+      await page.getByRole('button', { name: 'Cloud + Local', exact: true }).click();
+      await page.waitForTimeout(140);
+    }
+
     // Step through all 5 chapters and capture each one
     await page.getByRole('button', { name: 'Mascot Squad', exact: true }).click();
     await page.waitForTimeout(120);

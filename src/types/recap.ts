@@ -12,6 +12,21 @@ export interface CloudProfileOverrides {
   codexLongestStreakDaysText: string;
 }
 
+export interface CodexCloudUsageBucket {
+  startDate: string;
+  tokens: number;
+}
+
+export interface CodexCloudSyncData {
+  syncedAt: string;
+  lifetimeTokens: number;
+  peakDailyTokens: number;
+  longestRunningTurnSec: number;
+  longestStreakDays: number;
+  currentStreakDays: number;
+  dailyUsageBuckets: CodexCloudUsageBucket[];
+}
+
 export type StatIconKind = 'provider' | 'flame' | 'bolt' | 'clock' | 'bubble' | 'crown';
 
 export interface BentoStatItem {
@@ -71,6 +86,7 @@ export interface RecapDataset {
   year: number;
   timeScope: RecapTimeScope;
   isDemo: boolean;
+  cloudSynced?: boolean;
   dataMode: 'demo' | 'local' | 'export' | 'hybrid';
   windowLabel: string;
   scannedAt: string;
@@ -127,6 +143,7 @@ export interface LocalScanResult {
   scannedAt: string;
   eventsCount: number;
   events: ParsedEventRecord[];
+  codexCloudSync?: CodexCloudSyncData;
   longestTaskMinutesByProvider?: Partial<Record<ProviderId, number>>;
   remoteHints?: string[];
   providerWarnings: Partial<Record<ProviderId, string>>;

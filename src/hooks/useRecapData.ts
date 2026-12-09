@@ -5,6 +5,7 @@ import { buildRecapDataset } from '../parsers/mergeRecap';
 import type {
   CardFocusId,
   CloudProfileOverrides,
+  CodexCloudSyncData,
   LocalScanResult,
   ParsedEventRecord,
   ProviderId,
@@ -13,6 +14,18 @@ import type {
 } from '../types/recap';
 
 const CLOUD_OVERRIDES_STORAGE_KEY = 'recapai.cloudOverrides.v1';
+const INCLUDE_CLOUD_SYNC_STORAGE_KEY = 'recapai.includeCloudSync.v1';
+
+function loadSavedIncludeCloudSync(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(INCLUDE_CLOUD_SYNC_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 const DEFAULT_CLOUD_OVERRIDES: CloudProfileOverrides = {
   enabled: false,
@@ -56,6 +69,9 @@ export interface UseRecapDataReturn {
   setActiveFocus: (focus: CardFocusId) => void;
   timeScope: RecapTimeScope;
   setTimeScope: (scope: RecapTimeScope) => void;
+  codexCloudSync: CodexCloudSyncData | null;
+  includeCloudSync: boolean;
+  setIncludeCloudSync: (enabled: boolean) => void;
   cloudOverrides: CloudProfileOverrides;
   setCloudOverrides: (next: CloudProfileOverrides) => void;
   hideTokens: boolean;
@@ -81,6 +97,10 @@ export function useRecapData(): UseRecapDataReturn {
     Partial<Record<ProviderId, number>>
   >({});
   const [remoteHints, setRemoteHints] = useState<string[]>([]);
+  const [codexCloudSync, setCodexCloudSync] = useState<CodexCloudSyncData | null>(null);
+  const [includeCloudSync, setIncludeCloudSyncState] = useState<boolean>(
+    loadSavedIncludeCloudSync
+  );
   const [timeScope, setTimeScope] = useState<RecapTimeScope>('2026');
   const [cloudOverrides, setCloudOverridesState] = useState<CloudProfileOverrides>(
     loadSavedCloudOverrides
@@ -109,9 +129,21 @@ export function useRecapData(): UseRecapDataReturn {
     }
   }, []);
 
+  const setIncludeCloudSync = useCallback((enabled: boolean) => {
+    setIncludeCloudSyncState(enabled);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(INCLUDE_CLOUD_SYNC_STORAGE_KEY, enabled ? '1' : '0');
+      } catch {
+        // non-fatal
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const combined = [...localEvents, ...exportEvents];
-    if (combined.length === 0) {
+    const activeCloudSync = includeCloudSync ? codexCloudSync : null;
+    if (combined.length === 0 && !activeCloudSync) {
       setDataset((prev) => ({
         ...DEMO_DATASET,
         timeScope,
@@ -124,7 +156,7 @@ export function useRecapData(): UseRecapDataReturn {
     const mode: 'local' | 'export' | 'hybrid' =
       localEvents.length > 0 && exportEvents.length > 0
         ? 'hybrid'
-        : localEvents.length > 0
+        : localEvents.length > 0 || activeCloudSync
           ? 'local'
           : 'export';
 
@@ -136,8 +168,9 @@ export function useRecapData(): UseRecapDataReturn {
         dataMode: mode,
         handle: handleText,
         longestTaskMinutesByProvider: longestTaskByProvider,
+        codexCloudSync: activeCloudSync,
         cloudOverrides,
-        remoteHints,
+        remoteHints: activeCloudSync ? [] : remoteHints,
       })
     );
   }, [
@@ -145,6 +178,8 @@ export function useRecapData(): UseRecapDataReturn {
     exportEvents,
     localWindowLabel,
     timeScope,
+    codexCloudSync,
+    includeCloudSync,
     cloudOverrides,
     longestTaskByProvider,
     remoteHints,
@@ -178,6 +213,7 @@ export function useRecapData(): UseRecapDataReturn {
     setLocalWindowLabel(payload.windowLabel);
     setLongestTaskByProvider(payload.longestTaskMinutesByProvider ?? {});
     setRemoteHints(payload.remoteHints ?? []);
+    setCodexCloudSync(payload.codexCloudSync ?? null);
   }, []);
 
   const scanLocalLogs = useCallback(async () => {
@@ -190,15 +226,16 @@ export function useRecapData(): UseRecapDataReturn {
       if (!payload) {
         throw new Error('Local scanner endpoint is unavailable in this environment.');
       }
-      if (payload.events.length === 0) {
+      if (payload.events.length === 0 && !payload.codexCloudSync) {
         setStatusMessage(
           'No ~/.claude, ~/.codex, ~/.gemini, Antigravity, Cursor, or Copilot logs were found on this machine.'
         );
         return;
       }
       applyLocalPayload(payload);
+      const cloudNote = payload.codexCloudSync ? ' + Codex Cloud usage' : '';
       setStatusMessage(
-        `Synced ${payload.eventsCount.toLocaleString('en-US')} local telemetry buckets from ${payload.discoveredSources.join(', ')}.`
+        `Synced ${payload.eventsCount.toLocaleString('en-US')} local telemetry buckets${cloudNote} from ${payload.discoveredSources.join(', ')}.`
       );
     } catch (err) {
       setErrorMessage(
@@ -221,7 +258,7 @@ export function useRecapData(): UseRecapDataReturn {
       setIsScanningLocal(true);
       try {
         const payload = await fetchLocalPayload();
-        if (payload && payload.events.length > 0) {
+        if (payload && (payload.events.length > 0 || payload.codexCloudSync)) {
           applyLocalPayload(payload);
         }
       } finally {
@@ -263,6 +300,7 @@ export function useRecapData(): UseRecapDataReturn {
     setLocalWindowLabel(undefined);
     setLongestTaskByProvider({});
     setRemoteHints([]);
+    setCodexCloudSync(null);
     setHeadlineOverrideMap({});
     setTimeScope('2026');
     setStatusMessage('Switched to synthetic demo preview data.');
@@ -289,6 +327,9 @@ export function useRecapData(): UseRecapDataReturn {
     setActiveFocus,
     timeScope,
     setTimeScope,
+    codexCloudSync,
+    includeCloudSync,
+    setIncludeCloudSync,
     cloudOverrides,
     setCloudOverrides,
     hideTokens,

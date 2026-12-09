@@ -4,6 +4,7 @@ export const DEMO_DATASET: RecapDataset = {
   year: 2026,
   timeScope: '2026',
   isDemo: true,
+  cloudSynced: false,
   dataMode: 'demo',
   windowLabel: '2026',
   scannedAt: '2026-12-08T12:00:00.000Z',

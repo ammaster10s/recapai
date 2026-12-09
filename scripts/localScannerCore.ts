@@ -2,8 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import type { LocalScanResult, ParsedEventRecord, ProviderId } from '../src/types/recap.ts';
+import type {
+  CodexCloudSyncData,
+  CodexCloudUsageBucket,
+  LocalScanResult,
+  ParsedEventRecord,
+  ProviderId,
+} from '../src/types/recap.ts';
 
 const POLITE_RE = /\b(please|thanks|thank you|appreciate)\b/i;
 const BUG_RE = /\b(fix|bug|error|debug|broken|failing|traceback|crash|issue)\b/i;
@@ -1544,8 +1551,181 @@ function scanCursorAndCopilot(homeDir: string): { events: ParsedEventRecord[]; s
   };
 }
 
-export function scanLocalAiUsage(targetYear = 2026, includeRecentFallback = true): LocalScanResult {
+function resolveCodexBinary(homeDir: string): string {
+  const candidates = [
+    process.env.CODEX_BIN ?? '',
+    path.join(homeDir, '.local', 'bin', 'codex'),
+    '/opt/homebrew/bin/codex',
+    '/usr/local/bin/codex',
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'codex';
+}
+
+export async function fetchCodexCloudUsage(
+  homeDir = os.homedir(),
+  timeoutMs = 4500
+): Promise<CodexCloudSyncData | null> {
+  const codexBin = resolveCodexBinary(homeDir);
+  return new Promise((resolve) => {
+    let settled = false;
+    let proc: ReturnType<typeof spawn> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (result: CodexCloudSyncData | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (proc && !proc.killed) {
+        try {
+          proc.kill();
+        } catch {
+          // ignore cleanup failures
+        }
+      }
+      resolve(result);
+    };
+
+    try {
+      const binDir = path.isAbsolute(codexBin) ? path.dirname(codexBin) : '';
+      const env = binDir
+        ? { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` }
+        : process.env;
+      proc = spawn(codexBin, ['app-server', '--stdio'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env,
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+
+    timer = setTimeout(() => finish(null), timeoutMs);
+
+    proc.on('error', () => finish(null));
+    proc.on('exit', () => finish(null));
+    proc.stdin?.on('error', () => finish(null));
+
+    let buf = '';
+    proc.stdout?.setEncoding('utf8');
+    proc.stdout?.on('data', (chunk: string) => {
+      if (settled) return;
+      buf += chunk;
+      let idx: number;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        if (msg.id === 1) {
+          if (msg.error) {
+            finish(null);
+            return;
+          }
+          try {
+            proc?.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized' })}\n`);
+            proc?.stdin?.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'account/usage/read',
+                params: null,
+              })}\n`
+            );
+          } catch {
+            finish(null);
+            return;
+          }
+        } else if (msg.id === 2) {
+          if (msg.error || !msg.result || typeof msg.result !== 'object') {
+            finish(null);
+            return;
+          }
+          const resultObj = msg.result as Record<string, unknown>;
+          const rawSummary = (
+            resultObj.summary && typeof resultObj.summary === 'object'
+              ? resultObj.summary
+              : {}
+          ) as Record<string, unknown>;
+          const rawBuckets = Array.isArray(resultObj.dailyUsageBuckets)
+            ? resultObj.dailyUsageBuckets
+            : [];
+
+          const toNonNegInt = (val: unknown): number => {
+            const n = Number(val);
+            return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+          };
+
+          const dailyUsageBuckets: CodexCloudUsageBucket[] = [];
+          for (const entry of rawBuckets) {
+            if (!entry || typeof entry !== 'object') continue;
+            const rec = entry as Record<string, unknown>;
+            const startDate = typeof rec.startDate === 'string' ? rec.startDate.trim() : '';
+            const tokens = toNonNegInt(rec.tokens);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(startDate) && tokens > 0) {
+              dailyUsageBuckets.push({ startDate, tokens });
+            }
+          }
+          dailyUsageBuckets.sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+          const lifetimeTokens = toNonNegInt(rawSummary.lifetimeTokens);
+          if (lifetimeTokens <= 0 && dailyUsageBuckets.length === 0) {
+            finish(null);
+            return;
+          }
+
+          finish({
+            syncedAt: new Date().toISOString(),
+            lifetimeTokens:
+              lifetimeTokens > 0
+                ? lifetimeTokens
+                : dailyUsageBuckets.reduce((acc, b) => acc + b.tokens, 0),
+            peakDailyTokens: toNonNegInt(rawSummary.peakDailyTokens),
+            longestRunningTurnSec: toNonNegInt(rawSummary.longestRunningTurnSec),
+            longestStreakDays: toNonNegInt(rawSummary.longestStreakDays),
+            currentStreakDays: toNonNegInt(rawSummary.currentStreakDays),
+            dailyUsageBuckets,
+          });
+          return;
+        }
+      }
+    });
+
+    try {
+      proc.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            clientInfo: { name: 'recapai', version: '1.0.0' },
+            capabilities: { experimentalApi: true },
+          },
+        })}\n`
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+export async function scanLocalAiUsage(
+  targetYear = 2026,
+  includeRecentFallback = true
+): Promise<LocalScanResult> {
   const homeDir = os.homedir();
+  const cloudSyncPromise = fetchCodexCloudUsage(homeDir);
   const warnings: Partial<Record<ProviderId, string>> = {};
   const allEvents: ParsedEventRecord[] = [];
   const allSources = new Set<string>();
@@ -1593,6 +1773,11 @@ export function scanLocalAiUsage(targetYear = 2026, includeRecentFallback = true
     warnings.cursor = 'Failed to scan Cursor & Copilot directories safely';
   }
 
+  const codexCloudSync = await cloudSyncPromise;
+  if (codexCloudSync) {
+    allSources.add('Codex Cloud');
+  }
+
   const targetYearEvents = allEvents.filter((ev) => new Date(ev.timestampMs).getFullYear() === targetYear);
   let selectedEvents = targetYearEvents;
   let windowLabel = String(targetYear);
@@ -1609,6 +1794,7 @@ export function scanLocalAiUsage(targetYear = 2026, includeRecentFallback = true
     scannedAt: new Date().toISOString(),
     eventsCount: selectedEvents.length,
     events: selectedEvents,
+    ...(codexCloudSync ? { codexCloudSync } : {}),
     longestTaskMinutesByProvider,
     remoteHints,
     providerWarnings: warnings,

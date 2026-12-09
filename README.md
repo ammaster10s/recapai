@@ -8,8 +8,9 @@ A local-first **2026 AI Year in Review** web studio that transforms your local c
 - **2026 Full Year & Last 90 Days Scopes**: Toggle between full-year history and a clean 90-day rolling window (matching terminal usage dashboards).
 - **Accurate Processed-Token Accounting**: Separates total processed tokens (`uncached + cached + output`), handles Codex cumulative rollout offsets and thread forks cleanly, and deduplicates overlapping stream chunks.
 - **Full Model Explorer**: Sort models by **Most Tokens** or **Newest Active**, inspect exact last-seen dates, expand the full model list, and switch between the **Providers** breakdown and the **All Models** view on the **All AI** tab.
+- **Automatic Codex Cloud Sync**: When signed into the Codex CLI / Desktop app, RecapAI automatically queries the official `codex app-server --stdio` JSON-RPC protocol (`account/usage/read`) to merge cloud web runs and remote-host Codex usage with local machine logs, with an instant `Cloud + Local | Local Only` toggle on the overview header.
 - **Browser Export Merger**: Drag and drop `.jsonl`, `.zip` (including zipped `.jsonl` logs from remote servers), Codex `daily-token-usage.json`, `usage-scan-cache*.json`, ChatGPT `conversations.json`, Claude exports, Google Takeout Gemini JSON/HTML, or provider CSVs.
-- **Optional Cloud / Account Profile Sync**: Merge multi-device lifetime totals in the browser alongside your local machine logs.
+- **Manual Profile Override Fallback**: Optionally enter multi-device lifetime totals directly in `Load Your Data` when the Codex CLI is not available.
 - **5-Chapter Story Deck & PNG Export**: Step through *Overview*, *Mascot Squad*, *Streaks & Rhythm*, *Superpowers*, and *Card Studio*, toggle privacy mode (prompts instead of token counts), customize your headline/handle, and export `3x` retina portrait PNG cards via `html-to-image`.
 
 ## Privacy Architecture

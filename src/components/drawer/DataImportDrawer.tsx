@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { FolderSearch, RotateCcw, Upload, X } from 'lucide-react';
 import { APP_COPY } from '../../data/recapCopy';
-import type { CloudProfileOverrides, RecapDataset } from '../../types/recap';
+import { formatCompactNumber, formatTaskDuration } from '../../parsers/mergeRecap';
+import type { CloudProfileOverrides, CodexCloudSyncData, RecapDataset } from '../../types/recap';
 
 export interface DataImportDrawerProps {
   isOpen: boolean;
   dataset: RecapDataset;
+  codexCloudSync: CodexCloudSyncData | null;
+  includeCloudSync: boolean;
   cloudOverrides: CloudProfileOverrides;
   isScanningLocal: boolean;
   isParsingFiles: boolean;
   statusMessage: string | null;
   errorMessage: string | null;
   onClose: () => void;
+  onToggleCloudSync: (enabled: boolean) => void;
   onChangeCloudOverrides: (next: CloudProfileOverrides) => void;
   onScanLocal: () => Promise<void>;
   onUploadFiles: (files: File[]) => Promise<void>;
@@ -21,12 +25,15 @@ export interface DataImportDrawerProps {
 export function DataImportDrawer({
   isOpen,
   dataset,
+  codexCloudSync,
+  includeCloudSync,
   cloudOverrides,
   isScanningLocal,
   isParsingFiles,
   statusMessage,
   errorMessage,
   onClose,
+  onToggleCloudSync,
   onChangeCloudOverrides,
   onScanLocal,
   onUploadFiles,
@@ -102,11 +109,32 @@ export function DataImportDrawer({
         </section>
 
         <section className="drawer-section">
-          <h3 className="squad-name">Cloud / Account Profile Sync (Optional)</h3>
-          <p className="superpower-copy">
-            Local disk logs only cover sessions run on this machine. Enter your multi-device or Codex
-            Cloud profile totals from chatgpt.com/codex to merge full account stats.
-          </p>
+          <h3 className="squad-name">Codex Cloud & Account Sync</h3>
+          {codexCloudSync ? (
+            <>
+              <div className="drawer-feedback is-ok" role="status">
+                Auto-synced via Codex CLI (account/usage/read):{' '}
+                {formatCompactNumber(codexCloudSync.lifetimeTokens)} lifetime tokens ·{' '}
+                {formatCompactNumber(codexCloudSync.peakDailyTokens)} peak day ·{' '}
+                {formatTaskDuration(Math.round(codexCloudSync.longestRunningTurnSec / 60))} max
+                task · {codexCloudSync.longestStreakDays}d longest streak.
+              </div>
+              <label className="toggle-row">
+                <input
+                  type="checkbox"
+                  className="toggle-checkbox"
+                  checked={includeCloudSync}
+                  onChange={(e) => onToggleCloudSync(e.target.checked)}
+                />
+                <span>Include auto-synced Codex Cloud & remote usage</span>
+              </label>
+            </>
+          ) : (
+            <p className="superpower-copy">
+              Log in with the Codex CLI or Desktop app to auto-sync your account usage, or enter
+              your profile totals from chatgpt.com/codex manually below.
+            </p>
+          )}
 
           <label className="toggle-row">
             <input
@@ -120,7 +148,7 @@ export function DataImportDrawer({
                 })
               }
             />
-            <span>Merge Cloud / Account profile totals (2026 Full Year)</span>
+            <span>Manual profile override (optional fallback for 2026 Full Year)</span>
           </label>
 
           <div className="cloud-grid-inputs">

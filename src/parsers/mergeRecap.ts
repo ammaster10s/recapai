@@ -2,6 +2,7 @@ import { DEMO_DATASET } from '../data/demoDataset';
 import { PROVIDER_ONLY_ORDER } from '../data/providerThemes';
 import type {
   CloudProfileOverrides,
+  CodexCloudSyncData,
   ParsedEventRecord,
   ProviderId,
   ProviderStats,
@@ -187,6 +188,60 @@ function findPeakIndex(values: number[]): number {
   return bestIdx;
 }
 
+function applyCodexTokenDelta(
+  delta: number,
+  modelKey: string,
+  lastSeenMs: number,
+  codexProv: ProviderStats,
+  allModels: Record<string, number>,
+  allModelLastSeen: Record<string, number>,
+  allModelProvScores: Map<string, Partial<Record<ProviderId, number>>>
+): { deltaUncached: number; deltaCached: number; deltaOutput: number } {
+  const hadLocalModels = Object.keys(codexProv.models).length > 0;
+  const cachedRatio = codexProv.tokens > 0 ? codexProv.cachedTokens / codexProv.tokens : 0.96;
+  const outputRatio = codexProv.tokens > 0 ? codexProv.outputTokens / codexProv.tokens : 0.003;
+  const deltaCached = Math.min(delta, Math.round(delta * cachedRatio));
+  const deltaOutput = Math.min(delta - deltaCached, Math.round(delta * outputRatio));
+  const deltaUncached = Math.max(0, delta - deltaCached - deltaOutput);
+
+  codexProv.tokens += delta;
+  codexProv.cachedTokens += deltaCached;
+  codexProv.outputTokens += deltaOutput;
+  codexProv.uncachedTokens += deltaUncached;
+  codexProv.models[modelKey] = (codexProv.models[modelKey] ?? 0) + delta;
+  allModels[modelKey] = (allModels[modelKey] ?? 0) + delta;
+  if (lastSeenMs > 0) {
+    codexProv.modelLastSeen[modelKey] = Math.max(
+      codexProv.modelLastSeen[modelKey] ?? 0,
+      lastSeenMs
+    );
+    allModelLastSeen[modelKey] = Math.max(allModelLastSeen[modelKey] ?? 0, lastSeenMs);
+  }
+  if (!hadLocalModels) {
+    codexProv.topModel = modelKey;
+    codexProv.recentModel = modelKey;
+  }
+  const scoreMap = allModelProvScores.get(modelKey) ?? {};
+  scoreMap.openai = (scoreMap.openai ?? 0) + delta;
+  allModelProvScores.set(modelKey, scoreMap);
+
+  return { deltaUncached, deltaCached, deltaOutput };
+}
+
+function updateTopProvider(providers: Record<ProviderId, ProviderStats>): ProviderId {
+  let bestPid: ProviderId = 'openai';
+  let bestScore = -1;
+  for (const pid of PROVIDER_ONLY_ORDER) {
+    const ps = providers[pid];
+    const score = ps.tokens + ps.sessions * 25_000 + ps.prompts * 1500;
+    if (ps.available && score > bestScore) {
+      bestScore = score;
+      bestPid = pid;
+    }
+  }
+  return bestPid;
+}
+
 export function buildRecapDataset(
   events: ParsedEventRecord[],
   options: {
@@ -197,6 +252,7 @@ export function buildRecapDataset(
     handle?: string;
     headlineOverride?: string | null;
     longestTaskMinutesByProvider?: Partial<Record<ProviderId, number>>;
+    codexCloudSync?: CodexCloudSyncData | null;
     cloudOverrides?: CloudProfileOverrides;
     remoteHints?: string[];
   }
@@ -204,7 +260,7 @@ export function buildRecapDataset(
   const targetYear = options.year ?? 2026;
   const timeScope: RecapTimeScope = options.timeScope ?? '2026';
 
-  if (events.length === 0) {
+  if (events.length === 0 && !options.codexCloudSync) {
     return {
       ...DEMO_DATASET,
       timeScope,
@@ -216,6 +272,12 @@ export function buildRecapDataset(
 
   let activeEvents: ParsedEventRecord[];
   let derivedWindowLabel: string;
+  let since90dDateStr = '';
+
+  const yearFiltered = events.filter(
+    (ev) => new Date(ev.timestampMs).getFullYear() === targetYear
+  );
+  const fullYearEvents = yearFiltered.length > 0 ? yearFiltered : events;
 
   if (timeScope === '90d') {
     let maxTs = 0;
@@ -224,12 +286,22 @@ export function buildRecapDataset(
         maxTs = ev.timestampMs;
       }
     }
+    if (options.codexCloudSync?.dailyUsageBuckets) {
+      for (const bucket of options.codexCloudSync.dailyUsageBuckets) {
+        const bTs = Date.parse(`${bucket.startDate}T12:00:00Z`);
+        if (Number.isFinite(bTs) && bTs > maxTs) {
+          maxTs = bTs;
+        }
+      }
+    }
     const anchor = maxTs > 0 ? new Date(maxTs) : new Date();
-    const since90dMs = new Date(
+    const sinceDt = new Date(
       anchor.getFullYear(),
       anchor.getMonth(),
       anchor.getDate() - 89
-    ).getTime();
+    );
+    const since90dMs = sinceDt.getTime();
+    since90dDateStr = `${sinceDt.getFullYear()}-${String(sinceDt.getMonth() + 1).padStart(2, '0')}-${String(sinceDt.getDate()).padStart(2, '0')}`;
 
     activeEvents = events.filter(
       (ev) =>
@@ -239,10 +311,7 @@ export function buildRecapDataset(
     );
     derivedWindowLabel = 'Last 90 Days';
   } else {
-    const yearFiltered = events.filter(
-      (ev) => new Date(ev.timestampMs).getFullYear() === targetYear
-    );
-    activeEvents = yearFiltered.length > 0 ? yearFiltered : events;
+    activeEvents = fullYearEvents;
     const derivedYears = Array.from(
       new Set(activeEvents.map((ev) => new Date(ev.timestampMs).getFullYear()))
     ).sort();
@@ -255,15 +324,20 @@ export function buildRecapDataset(
           : String(derivedYears[0] ?? targetYear));
   }
 
+  let dedupedFullYearEvents = fullYearEvents;
   if (options.dataMode === 'hybrid') {
-    const seenHybridKeys = new Set<string>();
-    activeEvents = activeEvents.filter((ev) => {
-      if (ev.tokens <= 0) return true;
-      const k = `${ev.provider}|${ev.sessionKey}|${Math.floor(ev.timestampMs / 3_600_000)}|${ev.model ?? ''}|${ev.tokens}`;
-      if (seenHybridKeys.has(k)) return false;
-      seenHybridKeys.add(k);
-      return true;
-    });
+    const dedupeHybrid = (list: ParsedEventRecord[]): ParsedEventRecord[] => {
+      const seen = new Set<string>();
+      return list.filter((ev) => {
+        if (ev.tokens <= 0) return true;
+        const k = `${ev.provider}|${ev.sessionKey}|${Math.floor(ev.timestampMs / 3_600_000)}|${ev.model ?? ''}|${ev.tokens}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    };
+    activeEvents = dedupeHybrid(activeEvents);
+    dedupedFullYearEvents = dedupeHybrid(fullYearEvents);
   }
 
   const allDays = new Set<string>();
@@ -552,6 +626,156 @@ export function buildRecapDataset(
 
   let longestStreak = computeLongestStreak(allDays);
   const sourcesSummary = Array.from(new Set(activeEvents.map((e) => e.sourceLabel)));
+  let isCloudSynced = false;
+
+  // Automatic Codex Cloud Sync via codex app-server (`account/usage/read`)
+  if (options.codexCloudSync) {
+    const cloud = options.codexCloudSync;
+    const codexProv = providers.openai;
+
+    const fullLocalUtcByDay = new Map<string, number>();
+    let fullLocalOpenAiTokens = 0;
+    for (const ev of dedupedFullYearEvents) {
+      if (ev.provider === 'openai' && ev.tokens > 0) {
+        const utcDay = new Date(ev.timestampMs).toISOString().slice(0, 10);
+        fullLocalUtcByDay.set(utcDay, (fullLocalUtcByDay.get(utcDay) ?? 0) + ev.tokens);
+        fullLocalOpenAiTokens += ev.tokens;
+      }
+    }
+    fullLocalOpenAiTokens = Math.round(fullLocalOpenAiTokens);
+
+    const netFullDelta = Math.max(0, cloud.lifetimeTokens - fullLocalOpenAiTokens);
+    const yearBuckets = cloud.dailyUsageBuckets.filter(
+      (b) => Number(b.startDate.slice(0, 4)) === targetYear
+    );
+    const baseBuckets = yearBuckets.length > 0 ? yearBuckets : cloud.dailyUsageBuckets;
+
+    const scaledDeltaByDay = new Map<string, number>();
+    if (netFullDelta > 0 && baseBuckets.length > 0) {
+      const rawDiffs: Array<{ startDate: string; rawDiff: number }> = [];
+      let rawPosSum = 0;
+      for (const b of baseBuckets) {
+        const localUtcTok = fullLocalUtcByDay.get(b.startDate) ?? 0;
+        const rawDiff = Math.max(0, b.tokens - localUtcTok);
+        if (rawDiff > 0) {
+          rawDiffs.push({ startDate: b.startDate, rawDiff });
+          rawPosSum += rawDiff;
+        }
+      }
+      if (rawPosSum > 0) {
+        let assignedSum = 0;
+        let maxDiffIdx = 0;
+        for (let i = 0; i < rawDiffs.length; i++) {
+          if (rawDiffs[i].rawDiff > rawDiffs[maxDiffIdx].rawDiff) maxDiffIdx = i;
+          const floored = Math.floor((rawDiffs[i].rawDiff * netFullDelta) / rawPosSum);
+          scaledDeltaByDay.set(rawDiffs[i].startDate, floored);
+          assignedSum += floored;
+        }
+        const remainder = netFullDelta - assignedSum;
+        if (remainder > 0) {
+          const topDay = rawDiffs[maxDiffIdx].startDate;
+          scaledDeltaByDay.set(topDay, (scaledDeltaByDay.get(topDay) ?? 0) + remainder);
+        }
+      }
+    }
+
+    const scopedBuckets =
+      timeScope === '90d' && since90dDateStr
+        ? baseBuckets.filter((b) => b.startDate >= since90dDateStr)
+        : baseBuckets;
+
+    let scopedDelta = 0;
+    let latestBucketDate = '';
+    const codexDaySet = new Set(codexProv.activeDays);
+    for (const b of scopedBuckets) {
+      if (b.tokens > 0) {
+        codexDaySet.add(b.startDate);
+        allDays.add(b.startDate);
+        if (b.startDate > latestBucketDate) latestBucketDate = b.startDate;
+        if (b.tokens > codexProv.peakDayTokens) codexProv.peakDayTokens = b.tokens;
+        if (b.tokens > peakDayTokens) peakDayTokens = b.tokens;
+      }
+      const dayDelta = scaledDeltaByDay.get(b.startDate) ?? 0;
+      if (dayDelta > 0) {
+        scopedDelta += dayDelta;
+        const mIdx = Math.max(0, Math.min(11, Number(b.startDate.slice(5, 7)) - 1));
+        codexProv.monthlyTokens[mIdx] = (codexProv.monthlyTokens[mIdx] ?? 0) + dayDelta;
+        monthlyTokens[mIdx] = (monthlyTokens[mIdx] ?? 0) + dayDelta;
+      }
+    }
+
+    if (timeScope === '2026' && scopedDelta === 0 && netFullDelta > 0) {
+      scopedDelta = netFullDelta;
+      const fallbackMonth = findPeakIndex(codexProv.monthlyTokens);
+      codexProv.monthlyTokens[fallbackMonth] =
+        (codexProv.monthlyTokens[fallbackMonth] ?? 0) + scopedDelta;
+      monthlyTokens[fallbackMonth] = (monthlyTokens[fallbackMonth] ?? 0) + scopedDelta;
+    }
+
+    if (scopedDelta > 0) {
+      const lastSeenMs = latestBucketDate
+        ? Date.parse(`${latestBucketDate}T12:00:00Z`)
+        : Date.parse(cloud.syncedAt) || Date.now();
+      const { deltaUncached, deltaCached, deltaOutput } = applyCodexTokenDelta(
+        scopedDelta,
+        'Codex Cloud & Remote',
+        lastSeenMs,
+        codexProv,
+        allModels,
+        allModelLastSeen,
+        allModelProvScores
+      );
+      totalTokens += scopedDelta;
+      totalCachedTokens += deltaCached;
+      totalOutputTokens += deltaOutput;
+      totalUncachedTokens += deltaUncached;
+    }
+
+    codexProv.activeDays = Array.from(codexDaySet).sort();
+    codexProv.longestStreak = computeLongestStreak(codexProv.activeDays);
+    longestStreak = computeLongestStreak(allDays);
+
+    if (timeScope === '2026') {
+      if (cloud.peakDailyTokens > codexProv.peakDayTokens) {
+        codexProv.peakDayTokens = cloud.peakDailyTokens;
+      }
+      if (codexProv.peakDayTokens > peakDayTokens) {
+        peakDayTokens = codexProv.peakDayTokens;
+      }
+      if (cloud.longestStreakDays > codexProv.longestStreak) {
+        codexProv.longestStreak = cloud.longestStreakDays;
+      }
+      if (codexProv.longestStreak > longestStreak) {
+        longestStreak = codexProv.longestStreak;
+      }
+      const cloudLongestMin = Math.round(cloud.longestRunningTurnSec / 60);
+      if (cloudLongestMin > codexProv.longestTaskMinutes) {
+        codexProv.longestTaskMinutes = cloudLongestMin;
+      }
+      if (codexProv.longestTaskMinutes > longestTaskMinutes) {
+        longestTaskMinutes = codexProv.longestTaskMinutes;
+      }
+    }
+
+    codexProv.peakMonthIndex = findPeakIndex(codexProv.monthlyTokens);
+    codexProv.available = true;
+    if (!codexProv.sources.includes('Codex Cloud')) {
+      codexProv.sources.push('Codex Cloud');
+    }
+    if (!sourcesSummary.includes('Codex Cloud')) {
+      sourcesSummary.push('Codex Cloud');
+    }
+    topProvider = updateTopProvider(providers);
+    codexProv.topPercentage = estimatePercentile(codexProv.tokens, codexProv.prompts);
+    codexProv.headline = `Top ${codexProv.topPercentage}% builder on ${codexProv.displayName}!`;
+    codexProv.quirkLabel =
+      codexProv.sessions > 0
+        ? codexProv.recentModel && codexProv.recentModel !== codexProv.topModel
+          ? `${codexProv.sessions.toLocaleString('en-US')} local sessions + Codex Cloud · top local model ${codexProv.topModel} · latest ${codexProv.recentModel}.`
+          : `${codexProv.sessions.toLocaleString('en-US')} local sessions + Codex Cloud · led by ${codexProv.topModel}.`
+        : `${codexProv.activeDays.length} active days synced from Codex Cloud.`;
+    isCloudSynced = true;
+  }
 
   // Optional user-supplied Cloud / Account Profile Overrides (2026 full-year view only)
   if (options.cloudOverrides?.enabled && timeScope === '2026') {
@@ -566,22 +790,15 @@ export function buildRecapDataset(
 
     if (overrideTokens > codexProv.tokens) {
       const delta = overrideTokens - codexProv.tokens;
-      const cachedRatio = codexProv.tokens > 0 ? codexProv.cachedTokens / codexProv.tokens : 0.96;
-      const outputRatio = codexProv.tokens > 0 ? codexProv.outputTokens / codexProv.tokens : 0.003;
-      const deltaCached = Math.round(delta * cachedRatio);
-      const deltaOutput = Math.round(delta * outputRatio);
-      const deltaUncached = Math.max(0, delta - deltaCached - deltaOutput);
-
-      codexProv.tokens = overrideTokens;
-      codexProv.cachedTokens += deltaCached;
-      codexProv.outputTokens += deltaOutput;
-      codexProv.uncachedTokens += deltaUncached;
-      const cloudModelKey = 'Codex Cloud (synced)';
-      codexProv.models[cloudModelKey] = (codexProv.models[cloudModelKey] ?? 0) + delta;
-      allModels[cloudModelKey] = (allModels[cloudModelKey] ?? 0) + delta;
-      const prevCloudScores = allModelProvScores.get(cloudModelKey) ?? {};
-      prevCloudScores.openai = (prevCloudScores.openai ?? 0) + delta;
-      allModelProvScores.set(cloudModelKey, prevCloudScores);
+      const { deltaUncached, deltaCached, deltaOutput } = applyCodexTokenDelta(
+        delta,
+        'Codex Cloud (synced)',
+        Date.now(),
+        codexProv,
+        allModels,
+        allModelLastSeen,
+        allModelProvScores
+      );
       totalTokens += delta;
       totalCachedTokens += deltaCached;
       totalOutputTokens += deltaOutput;
@@ -615,17 +832,10 @@ export function buildRecapDataset(
       if (!sourcesSummary.includes('Codex Cloud Profile')) {
         sourcesSummary.push('Codex Cloud Profile');
       }
-      let bestScore = -1;
-      for (const pid of PROVIDER_ONLY_ORDER) {
-        const ps = providers[pid];
-        const score = ps.tokens + ps.sessions * 25_000 + ps.prompts * 1500;
-        if (ps.available && score > bestScore) {
-          bestScore = score;
-          topProvider = pid;
-        }
-      }
+      topProvider = updateTopProvider(providers);
       codexProv.topPercentage = estimatePercentile(codexProv.tokens, codexProv.prompts);
       codexProv.headline = `Top ${codexProv.topPercentage}% builder on ${codexProv.displayName}!`;
+      isCloudSynced = true;
     }
   }
 
@@ -651,6 +861,7 @@ export function buildRecapDataset(
     year: targetYear,
     timeScope,
     isDemo: false,
+    cloudSynced: isCloudSynced,
     dataMode: options.dataMode,
     windowLabel: derivedWindowLabel,
     scannedAt: new Date().toISOString(),

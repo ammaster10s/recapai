@@ -104,12 +104,15 @@ export function App({ initialFocus = 'all' }: Readonly<AppProps>) {
                 dataset={recap.dataset}
                 activeFocus={recap.activeFocus}
                 timeScope={recap.timeScope}
+                hasCloudSync={Boolean(recap.codexCloudSync)}
+                includeCloudSync={recap.includeCloudSync}
                 headlineText={recap.headlineText}
                 hideTokens={recap.hideTokens}
                 staticMotion={staticMotion || forceSettled}
                 cardRef={cardRef}
                 onSelectFocus={recap.setActiveFocus}
                 onChangeTimeScope={recap.setTimeScope}
+                onToggleCloudSync={recap.setIncludeCloudSync}
                 onOpenDrawer={() => setDrawerOpen(true)}
                 onNextSlide={nav.nextSlide}
               />
@@ -192,12 +195,15 @@ export function App({ initialFocus = 'all' }: Readonly<AppProps>) {
       <DataImportDrawer
         isOpen={drawerOpen}
         dataset={recap.dataset}
+        codexCloudSync={recap.codexCloudSync}
+        includeCloudSync={recap.includeCloudSync}
         cloudOverrides={recap.cloudOverrides}
         isScanningLocal={recap.isScanningLocal}
         isParsingFiles={recap.isParsingFiles}
         statusMessage={recap.statusMessage}
         errorMessage={recap.errorMessage}
         onClose={() => setDrawerOpen(false)}
+        onToggleCloudSync={recap.setIncludeCloudSync}
         onChangeCloudOverrides={recap.setCloudOverrides}
         onScanLocal={recap.scanLocalLogs}
         onUploadFiles={recap.importExportFiles}
